@@ -28,20 +28,22 @@ class FileSessionManager: ObservableObject {
     
     private let baseDir = "/tmp/mcp-terminals"
     private var timer: Timer?
+    private var lastSessionCount: Int = 0
+    private var lastSessionIds: Set<String> = []
     
     init() {
         createBaseDirIfNeeded()
     }
     
     func startMonitoring() {
-        print("Starting to monitor: \(baseDir)")
+        print("Starting session monitoring at: \(baseDir)")
         scanSessions()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
             Task { @MainActor in
                 self.scanSessions()
             }
         }
-        print("Timer started for file monitoring")
+        print("Session monitoring started (polling every 0.5s, only logging changes)")
     }
     
     func stopMonitoring() {
@@ -98,21 +100,48 @@ class FileSessionManager: ObservableObject {
     private func scanSessions() {
         do {
             let sessionDirs = try FileManager.default.contentsOfDirectory(atPath: baseDir)
-            print("Found \(sessionDirs.count) session directories: \(sessionDirs)")
+            let currentSessionIds = Set(sessionDirs)
+            
+            // Only log when there are changes
+            let hasChanges = sessionDirs.count != lastSessionCount || currentSessionIds != lastSessionIds
+            
+            if hasChanges {
+                print("Sessions changed: Found \(sessionDirs.count) session directories: \(sessionDirs)")
+            }
             
             var newSessions: [Session] = []
+            var failedSessions: [String] = []
             
             for sessionDir in sessionDirs {
                 if let session = loadSession(sessionId: sessionDir) {
-                    print("Loaded session: \(session.id)")
                     newSessions.append(session)
+                    
+                    // Only log new sessions
+                    if hasChanges && !lastSessionIds.contains(sessionDir) {
+                        print("New session loaded: \(session.id)")
+                    }
                 } else {
-                    print("Failed to load session: \(sessionDir)")
+                    failedSessions.append(sessionDir)
                 }
             }
             
+            // Log failed sessions and removed sessions
+            if hasChanges {
+                if !failedSessions.isEmpty {
+                    print("Failed to load sessions: \(failedSessions)")
+                }
+                
+                let removedSessions = lastSessionIds.subtracting(currentSessionIds)
+                if !removedSessions.isEmpty {
+                    print("Sessions removed: \(Array(removedSessions))")
+                }
+                
+                print("Total sessions: \(newSessions.count)")
+            }
+            
             self.sessions = newSessions.sorted { $0.id < $1.id }
-            print("Total sessions loaded: \(self.sessions.count)")
+            self.lastSessionCount = sessionDirs.count
+            self.lastSessionIds = currentSessionIds
             
         } catch {
             print("Error scanning \(baseDir): \(error)")

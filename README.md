@@ -68,11 +68,24 @@ destroy_session({ sessionId: "client" })
 
 ## Architecture
 
-- Each session runs a persistent shell process
+- Each session runs a persistent shell process in non-interactive mode
 - Commands are sent to the shell via stdin
 - Output is captured and buffered (max 1000 lines per session)
 - Sessions maintain their own environment and working directory
 - Proper cleanup ensures no orphaned processes
+- Event listener management prevents memory leaks
+- Error handling for robust operation with Claude Code
+
+## Stability & Reliability
+
+This server has been tested and debugged for use with Claude Code. Key fixes include:
+
+- **Memory leak prevention**: Proper event listener cleanup in command execution
+- **TTY compatibility**: Non-interactive shell mode for pipe-based communication
+- **Error handling**: Comprehensive error handling for file operations and process management
+- **Resource cleanup**: Proper timing of process termination and directory cleanup
+
+See `ISSUE_MEMORY_LEAK.md` for detailed technical information about stability improvements.
 
 ## Development
 

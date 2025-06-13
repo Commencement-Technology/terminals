@@ -19,9 +19,20 @@ export interface SessionInfo {
   lastActivity: Date;
 }
 
+export interface ExecuteResult {
+  stdout: string;
+  stderr: string;
+  combined: string;
+  exitCode?: number;
+}
+
+export type OutputStream = 'stdout' | 'stderr' | 'all';
+
 class TerminalSession extends EventEmitter {
   private process: ChildProcess;
-  private outputBuffer: string[] = [];
+  private stdoutBuffer: string[] = [];
+  private stderrBuffer: string[] = [];
+  private combinedBuffer: { type: 'stdout' | 'stderr'; content: string; timestamp: number }[] = [];
   private maxBufferLines = 1000;
   private sessionDir!: string;
   private outputFile!: fs.WriteStream;
@@ -38,7 +49,7 @@ class TerminalSession extends EventEmitter {
     this.created = new Date();
     this.setupSessionDirectory();
     
-    this.process = spawn(shell, ["-i"], {
+    this.process = spawn(shell, [], {
       cwd,
       env: { ...process.env, ...env },
       stdio: ["pipe", "pipe", "pipe"]
@@ -48,46 +59,57 @@ class TerminalSession extends EventEmitter {
   }
 
   private setupSessionDirectory(): void {
-    const baseDir = path.join(os.tmpdir(), "mcp-terminals");
-    this.sessionDir = path.join(baseDir, this.id);
-    
-    // Create session directory
-    fs.mkdirSync(this.sessionDir, { recursive: true });
-    
-    // Create output file stream
-    this.outputFile = fs.createWriteStream(path.join(this.sessionDir, "output.log"));
-    
-    // Write initial metadata
-    this.updateMetadata();
+    try {
+      const baseDir = path.join(os.tmpdir(), "mcp-terminals");
+      this.sessionDir = path.join(baseDir, this.id);
+      
+      // Create session directory
+      fs.mkdirSync(this.sessionDir, { recursive: true });
+      
+      // Create output file stream
+      this.outputFile = fs.createWriteStream(path.join(this.sessionDir, "output.log"));
+      
+      // Write initial metadata
+      this.updateMetadata();
+    } catch (error) {
+      console.error(`Failed to setup session directory for ${this.id}: ${error}`);
+      throw error;
+    }
   }
 
   private updateMetadata(): void {
-    const metadata = {
-      id: this.id,
-      shell: this.shell,
-      cwd: this.cwd,
-      status: this.isAlive() ? "running" : "stopped",
-      created: this.created.toISOString(),
-      lastActivity: new Date().toISOString()
-    };
-    
-    fs.writeFileSync(
-      path.join(this.sessionDir, "metadata.json"),
-      JSON.stringify(metadata, null, 2)
-    );
+    try {
+      const metadata = {
+        id: this.id,
+        shell: this.shell,
+        cwd: this.cwd,
+        status: this.isAlive() ? "running" : "stopped",
+        created: this.created.toISOString(),
+        lastActivity: new Date().toISOString()
+      };
+      
+      fs.writeFileSync(
+        path.join(this.sessionDir, "metadata.json"),
+        JSON.stringify(metadata, null, 2)
+      );
+    } catch (error) {
+      console.error(`Failed to update metadata for session ${this.id}: ${error}`);
+    }
   }
 
   private setupEventHandlers(): void {
     this.process.stdout?.on("data", (data) => {
       const output = data.toString();
-      this.addToBuffer(output);
-      this.emit("output", output);
+      this.addToStdoutBuffer(output);
+      this.emit("stdout", output);
+      this.emit("output", output); // Keep backward compatibility
     });
 
     this.process.stderr?.on("data", (data) => {
       const output = data.toString();
-      this.addToBuffer(`[STDERR] ${output}`);
-      this.emit("output", output);
+      this.addToStderrBuffer(output);
+      this.emit("stderr", output);
+      this.emit("output", output); // Keep backward compatibility
     });
 
     this.process.on("close", (code) => {
@@ -99,42 +121,97 @@ class TerminalSession extends EventEmitter {
     });
   }
 
-  private addToBuffer(output: string): void {
-    const lines = output.split("\n");
-    this.outputBuffer.push(...lines);
-    
-    if (this.outputBuffer.length > this.maxBufferLines) {
-      this.outputBuffer = this.outputBuffer.slice(-this.maxBufferLines);
+  private addToStdoutBuffer(output: string): void {
+    try {
+      const lines = output.split("\n");
+      this.stdoutBuffer.push(...lines);
+      
+      if (this.stdoutBuffer.length > this.maxBufferLines) {
+        this.stdoutBuffer = this.stdoutBuffer.slice(-this.maxBufferLines);
+      }
+      
+      // Add to combined buffer
+      this.combinedBuffer.push({ type: 'stdout', content: output, timestamp: Date.now() });
+      if (this.combinedBuffer.length > this.maxBufferLines) {
+        this.combinedBuffer = this.combinedBuffer.slice(-this.maxBufferLines);
+      }
+      
+      // Write to file
+      this.outputFile.write(output);
+      this.updateMetadata();
+    } catch (error) {
+      console.error(`Failed to add stdout buffer for session ${this.id}: ${error}`);
     }
-    
-    // Write to file
-    this.outputFile.write(output);
-    this.updateMetadata();
   }
 
-  async execute(command: string): Promise<string> {
+  private addToStderrBuffer(output: string): void {
+    try {
+      const lines = output.split("\n");
+      this.stderrBuffer.push(...lines);
+      
+      if (this.stderrBuffer.length > this.maxBufferLines) {
+        this.stderrBuffer = this.stderrBuffer.slice(-this.maxBufferLines);
+      }
+      
+      // Add to combined buffer
+      this.combinedBuffer.push({ type: 'stderr', content: output, timestamp: Date.now() });
+      if (this.combinedBuffer.length > this.maxBufferLines) {
+        this.combinedBuffer = this.combinedBuffer.slice(-this.maxBufferLines);
+      }
+      
+      // Write to file with stderr prefix
+      this.outputFile.write(`[STDERR] ${output}`);
+      this.updateMetadata();
+    } catch (error) {
+      console.error(`Failed to add stderr buffer for session ${this.id}: ${error}`);
+    }
+  }
+
+  async execute(command: string): Promise<ExecuteResult> {
     // Log the command being executed to the output file
     const commandLine = `$ ${command}\n`;
     this.outputFile.write(commandLine);
-    this.addToBuffer(commandLine);
+    this.addToStdoutBuffer(commandLine);
     
     return new Promise((resolve) => {
-      let output = "";
+      let stdout = "";
+      let stderr = "";
       const startTime = Date.now();
       
-      const onOutput = (data: string) => {
-        output += data;
+      const onStdout = (data: string) => {
+        stdout += data;
+      };
+      
+      const onStderr = (data: string) => {
+        stderr += data;
       };
 
-      this.on("output", onOutput);
+      this.on("stdout", onStdout);
+      this.on("stderr", onStderr);
       
       // Send command
       this.process.stdin?.write(command + "\n");
       
+      // Update last output time when we get data
+      const updateTime = () => {
+        lastOutputTime = Date.now();
+      };
+      
+      this.on("stdout", updateTime);
+      this.on("stderr", updateTime);
+
       // Wait for output or timeout
       const timeout = setTimeout(() => {
-        this.off("output", onOutput);
-        resolve(output || "Command executed (no output captured)");
+        this.off("stdout", onStdout);
+        this.off("stderr", onStderr);
+        this.off("stdout", updateTime);
+        this.off("stderr", updateTime);
+        resolve({
+          stdout: stdout || "",
+          stderr: stderr || "",
+          combined: stdout + stderr,
+          exitCode: undefined
+        });
       }, 5000);
 
       // Simple heuristic: if no new output for 500ms, consider command done
@@ -143,27 +220,47 @@ class TerminalSession extends EventEmitter {
         if (Date.now() - lastOutputTime > 500) {
           clearInterval(checkComplete);
           clearTimeout(timeout);
-          this.off("output", onOutput);
-          resolve(output);
+          this.off("stdout", onStdout);
+          this.off("stderr", onStderr);
+          this.off("stdout", updateTime);
+          this.off("stderr", updateTime);
+          resolve({
+            stdout,
+            stderr,
+            combined: stdout + stderr,
+            exitCode: undefined
+          });
         }
       }, 100);
-
-      // Update last output time when we get data
-      const originalOnOutput = onOutput;
-      const wrappedOnOutput = (data: string) => {
-        lastOutputTime = Date.now();
-        originalOnOutput(data);
-      };
-      
-      this.off("output", onOutput);
-      this.on("output", wrappedOnOutput);
     });
   }
 
-  getOutput(lines?: number): string {
+  getOutput(lines?: number, stream: OutputStream = 'all'): string {
+    switch (stream) {
+      case 'stdout':
+        return this.getStdout(lines);
+      case 'stderr':
+        return this.getStderr(lines);
+      case 'all':
+      default:
+        const combinedLines = lines 
+          ? this.combinedBuffer.slice(-lines)
+          : this.combinedBuffer;
+        return combinedLines.map(entry => entry.content).join("");
+    }
+  }
+  
+  getStdout(lines?: number): string {
     const outputLines = lines 
-      ? this.outputBuffer.slice(-lines)
-      : this.outputBuffer;
+      ? this.stdoutBuffer.slice(-lines)
+      : this.stdoutBuffer;
+    return outputLines.join("\n");
+  }
+  
+  getStderr(lines?: number): string {
+    const outputLines = lines 
+      ? this.stderrBuffer.slice(-lines)
+      : this.stderrBuffer;
     return outputLines.join("\n");
   }
 
@@ -189,7 +286,12 @@ class TerminalSession extends EventEmitter {
         if (this.isAlive()) {
           this.process.kill("SIGKILL");
         }
+        // Move directory cleanup here after process is definitely dead
+        this.cleanupSessionDirectory();
       }, 5000);
+    } else {
+      // If process is already dead, clean up immediately
+      this.cleanupSessionDirectory();
     }
     
     // Close file stream
@@ -198,16 +300,15 @@ class TerminalSession extends EventEmitter {
     // Update metadata to show stopped status
     this.updateMetadata();
     
-    // Clean up session directory after a delay
-    setTimeout(() => {
-      try {
-        fs.rmSync(this.sessionDir, { recursive: true, force: true });
-      } catch (error) {
-        console.warn(`Failed to clean up session directory: ${error}`);
-      }
-    }, 5000);
-    
     this.removeAllListeners();
+  }
+
+  private cleanupSessionDirectory(): void {
+    try {
+      fs.rmSync(this.sessionDir, { recursive: true, force: true });
+    } catch (error) {
+      console.warn(`Failed to clean up session directory for ${this.id}: ${error}`);
+    }
   }
 }
 
@@ -251,14 +352,24 @@ export class SessionManager {
     return Array.from(this.sessions.values()).map(session => session.getInfo());
   }
 
-  async executeInSession(sessionId: string, command: string): Promise<string> {
+  async executeInSession(sessionId: string, command: string): Promise<ExecuteResult> {
     const session = this.getSession(sessionId);
     return session.execute(command);
   }
 
-  getSessionOutput(sessionId: string, lines?: number): string {
+  getSessionOutput(sessionId: string, lines?: number, stream?: OutputStream): string {
     const session = this.getSession(sessionId);
-    return session.getOutput(lines);
+    return session.getOutput(lines, stream);
+  }
+  
+  getSessionStdout(sessionId: string, lines?: number): string {
+    const session = this.getSession(sessionId);
+    return session.getStdout(lines);
+  }
+  
+  getSessionStderr(sessionId: string, lines?: number): string {
+    const session = this.getSession(sessionId);
+    return session.getStderr(lines);
   }
 
   destroySession(sessionId: string): boolean {

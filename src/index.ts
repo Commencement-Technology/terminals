@@ -97,6 +97,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: "number",
               description: "Number of recent lines to retrieve",
             },
+            stream: {
+              type: "string",
+              enum: ["stdout", "stderr", "all"],
+              description: "Which output stream to retrieve (default: all)",
+            },
           },
           required: ["sessionId"],
         },
@@ -124,6 +129,42 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             sessionId: {
               type: "string",
               description: "Session ID to set as default",
+            },
+          },
+          required: ["sessionId"],
+        },
+      },
+      {
+        name: "get_session_stdout",
+        description: "Get recent stdout from a session",
+        inputSchema: {
+          type: "object",
+          properties: {
+            sessionId: {
+              type: "string",
+              description: "Session ID to get stdout from",
+            },
+            lines: {
+              type: "number",
+              description: "Number of recent lines to retrieve",
+            },
+          },
+          required: ["sessionId"],
+        },
+      },
+      {
+        name: "get_session_stderr",
+        description: "Get recent stderr from a session",
+        inputSchema: {
+          type: "object",
+          properties: {
+            sessionId: {
+              type: "string",
+              description: "Session ID to get stderr from",
+            },
+            lines: {
+              type: "number",
+              description: "Number of recent lines to retrieve",
             },
           },
           required: ["sessionId"],
@@ -198,31 +239,33 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           command: string;
         };
 
-        const output = await sessionManager.executeInSession(sessionId, command);
+        const result = await sessionManager.executeInSession(sessionId, command);
 
         return {
           content: [
             {
               type: "text",
-              text: `[${sessionId}] $ ${command}\n${output}`,
+              text: `[${sessionId}] $ ${command}\n${result.combined}`,
             },
           ],
         };
       }
 
       case "get_session_output": {
-        const { sessionId, lines } = args as {
+        const { sessionId, lines, stream } = args as {
           sessionId: string;
           lines?: number;
+          stream?: "stdout" | "stderr" | "all";
         };
 
-        const output = sessionManager.getSessionOutput(sessionId, lines);
+        const output = sessionManager.getSessionOutput(sessionId, lines, stream);
+        const streamLabel = stream ? ` (${stream})` : "";
 
         return {
           content: [
             {
               type: "text",
-              text: `Recent output from session '${sessionId}':\n${output}`,
+              text: `Recent output from session '${sessionId}'${streamLabel}:\n${output}`,
             },
           ],
         };
@@ -255,6 +298,42 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             {
               type: "text",
               text: `Set '${sessionId}' as default session`,
+            },
+          ],
+        };
+      }
+
+      case "get_session_stdout": {
+        const { sessionId, lines } = args as {
+          sessionId: string;
+          lines?: number;
+        };
+
+        const output = sessionManager.getSessionStdout(sessionId, lines);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Recent stdout from session '${sessionId}':\n${output}`,
+            },
+          ],
+        };
+      }
+
+      case "get_session_stderr": {
+        const { sessionId, lines } = args as {
+          sessionId: string;
+          lines?: number;
+        };
+
+        const output = sessionManager.getSessionStderr(sessionId, lines);
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Recent stderr from session '${sessionId}':\n${output}`,
             },
           ],
         };

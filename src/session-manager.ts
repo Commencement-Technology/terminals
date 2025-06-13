@@ -60,7 +60,7 @@ class TerminalSession extends EventEmitter {
 
   private setupSessionDirectory(): void {
     try {
-      const baseDir = path.join(os.tmpdir(), "mcp-terminals");
+      const baseDir = "/tmp/mcp-terminals";
       this.sessionDir = path.join(baseDir, this.id);
       
       // Create session directory

@@ -10,6 +10,7 @@ A Model Context Protocol (MCP) server for managing multiple persistent terminal 
 - Session output buffering and retrieval
 - Clean session lifecycle management
 - Default session support for convenience
+- Visual session monitoring with Observer app (macOS)
 
 ## Installation
 
@@ -86,6 +87,20 @@ This server has been tested and debugged for use with Claude Code. Key fixes inc
 - **Resource cleanup**: Proper timing of process termination and directory cleanup
 
 See `ISSUE_MEMORY_LEAK.md` for detailed technical information about stability improvements.
+
+## Observer App (macOS)
+
+The `observer/` directory contains a Swift macOS application for visual monitoring of terminal sessions in real-time. The Observer app provides:
+
+- Grid and sidebar view modes for session display
+- Real-time output monitoring through file watching
+- Visual interface for tracking multiple terminal sessions
+
+To run the Observer app:
+```bash
+cd observer
+./run.sh
+```
 
 ## Development
 
